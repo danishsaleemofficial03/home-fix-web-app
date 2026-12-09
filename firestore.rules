@@ -1,0 +1,49 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signed() { return request.auth != null; }
+    function userDoc() { return /databases/$(db)/documents/users/$(request.auth.uid); }
+    function isAdmin() { return signed() && exists(userDoc()) && get(userDoc()).data.role == 'admin'; }
+    function isProvider() { return signed() && exists(userDoc()) && get(userDoc()).data.role == 'provider' && get(userDoc()).data.approved == true; }
+
+    match /services/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /users/{uid} {
+      allow read: if signed() && (request.auth.uid == uid || isAdmin());
+      allow create: if signed() && request.auth.uid == uid
+        && request.resource.data.role in ['customer', 'provider']
+        && request.resource.data.approved == false;
+      allow update: if isAdmin() || (signed() && request.auth.uid == uid
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'approved']));
+    }
+
+    match /bookings/{id} {
+      // guests are anonymous-auth users, so every booking has an owner uid
+      allow create: if signed() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'Pending' && request.resource.data.providerId == null;
+      allow read: if signed() && (resource.data.uid == request.auth.uid || isAdmin()
+        || (isProvider() && (resource.data.status == 'Pending' || resource.data.providerId == request.auth.uid)));
+      allow update: if signed() && (
+        // customer: cancel a pending booking, or add a rating/review
+        (resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'rating', 'review'])
+          && (request.resource.data.status == resource.data.status
+              || (resource.data.status == 'Pending' && request.resource.data.status == 'Cancelled')))
+        // approved provider: accept / complete / release
+        || (isProvider()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'providerId', 'providerName'])
+          && (resource.data.status == 'Pending' || resource.data.providerId == request.auth.uid))
+        || isAdmin());
+
+      // phone number + full address: owner, admin, or the provider who accepted
+      match /private/{doc} {
+        allow create: if signed() && getAfter(/databases/$(db)/documents/bookings/$(id)).data.uid == request.auth.uid;
+        allow read: if signed() && (get(/databases/$(db)/documents/bookings/$(id)).data.uid == request.auth.uid
+          || isAdmin() || get(/databases/$(db)/documents/bookings/$(id)).data.providerId == request.auth.uid);
+      }
+    }
+  }
+}

@@ -21,7 +21,11 @@ export default function MyBookings() {
   const { ready, user, bookings, loadMyBookings, cancelBooking, notify } = useStore();
   const [tab, setTab] = useState('All');
   const [loading, setLoading] = useState(true);
-  useEffect(() => { if (ready) loadMyBookings().catch(() => {}).finally(() => setLoading(false)); }, [ready, user, loadMyBookings]);
+  useEffect(() => {
+    if (ready) loadMyBookings()
+      .catch((error) => notify(friendlyError(error), 'err'))
+      .finally(() => setLoading(false));
+  }, [ready, user, loadMyBookings, notify]);
   const list = bookings.filter((b) => tab === 'All' || b.status === tab);
   const guest = user?.isAnonymous;
   return (

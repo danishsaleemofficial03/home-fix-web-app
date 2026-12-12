@@ -8,15 +8,21 @@ function useRun() {
 
 function Contact({ id }) {
   const getContact = useStore((s) => s.getContact);
+  const notify = useStore((s) => s.notify);
   const [c, setC] = useState(null);
-  useEffect(() => { getContact(id).then(setC).catch(() => {}); }, [id, getContact]);
+  useEffect(() => {
+    getContact(id).then(setC).catch((error) => notify(friendlyError(error), 'err'));
+  }, [id, getContact, notify]);
   return c ? <p className="note">📞 {c.phone} · 📍 {c.address}</p> : null;
 }
 
 export function Provider() {
   const { profile, jobs, loadJobs, acceptJob, completeJob, releaseJob } = useStore();
+  const notify = useStore((s) => s.notify);
   const run = useRun();
-  useEffect(() => { if (profile?.approved) loadJobs().catch(() => {}); }, [profile, loadJobs]);
+  useEffect(() => {
+    if (profile?.approved) loadJobs().catch((error) => notify(friendlyError(error), 'err'));
+  }, [profile, loadJobs, notify]);
   if (!profile.approved) return <div className="wrap pad narrow"><div className="card"><h1>Waiting for approval</h1><p>An admin is checking your account. You’ll see new job requests here once you’re approved.</p></div></div>;
   const active = jobs.mine.filter((j) => j.status === 'Confirmed');
   const done = jobs.mine.filter((j) => j.status === 'Completed');
@@ -47,9 +53,10 @@ export function Provider() {
 
 export function Admin() {
   const { admin, loadAdmin, setApproved, addService, seedServices, services } = useStore();
+  const notify = useStore((s) => s.notify);
   const run = useRun();
   const [s, setS] = useState({ name: '', category: 'Plumbing', description: '', price: '', icon: 'wrench' });
-  useEffect(() => { loadAdmin().catch(() => {}); }, [loadAdmin]);
+  useEffect(() => { loadAdmin().catch((error) => notify(friendlyError(error), 'err')); }, [loadAdmin, notify]);
   const providers = admin.users.filter((u) => u.role === 'provider');
   return (
     <div className="wrap pad">

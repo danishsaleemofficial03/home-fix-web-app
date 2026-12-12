@@ -1,16 +1,13 @@
 import { create } from 'zustand';
-import { auth, db } from './firebase';
+import { auth } from './firebase';
+import { api } from './api';
 import {
   onAuthStateChanged, signInAnonymously, createUserWithEmailAndPassword, signInWithEmailAndPassword,
   signOut, EmailAuthProvider, linkWithCredential, sendPasswordResetEmail,
 } from 'firebase/auth';
-import {
-  doc, getDoc, setDoc, addDoc, collection, getDocs, query, where, updateDoc, serverTimestamp, writeBatch,
-} from 'firebase/firestore';
 import { DEFAULT_SERVICES } from './data';
 
-const byNewest = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
-const rows = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+const byNewest = (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
 
 export const friendlyError = (e) => ({
   'auth/email-already-in-use': 'This email already has an account. Log in instead.',
@@ -18,6 +15,7 @@ export const friendlyError = (e) => ({
   'auth/weak-password': 'Password must be at least 6 characters.',
   'auth/invalid-email': 'Enter a valid email address.',
   'auth/operation-not-allowed': 'This sign-in method is not enabled in Firebase Authentication.',
+  'auth/admin-restricted-operation': 'Firebase is restricting account creation. Enable Anonymous sign-in and allow user sign-ups in the project settings.',
   'auth/credential-already-in-use': 'This email already has an account. Log in instead.',
   'permission-denied': 'You do not have permission to do that.',
 }[e?.code] || e?.message || 'Something went wrong. Please try again.');
@@ -33,102 +31,123 @@ export const useStore = create((set, get) => ({
   },
 
   init: () => {
-    get().loadServices();
-    onAuthStateChanged(auth, async (u) => {
+    get().loadServices().catch((error) => get().notify(friendlyError(error), 'err'));
+    return onAuthStateChanged(auth, async (user) => {
       let profile = null;
-      if (u && !u.isAnonymous) {
-        const s = await getDoc(doc(db, 'users', u.uid)).catch(() => null);
-        profile = s?.exists() ? s.data() : null;
+      if (user && !user.isAnonymous) {
+        try {
+          profile = await api('/users/me');
+        } catch (error) {
+          if (error.status !== 404) get().notify(friendlyError(error), 'err');
+        }
       }
-      set({ user: u, profile, ready: true });
+      set({ user, profile, ready: true });
     });
   },
 
   // ---- auth ----
   signup: async ({ name, email, phone, password, role }) => {
-    const cur = auth.currentUser;
-    // Guests keep the bookings they already made: we upgrade the anonymous account.
-    const cred = cur?.isAnonymous
-      ? await linkWithCredential(cur, EmailAuthProvider.credential(email, password))
-      : await createUserWithEmailAndPassword(auth, email, password);
-    const profile = { name, email, phone, role, approved: false, createdAt: serverTimestamp() };
-    await setDoc(doc(db, 'users', cred.user.uid), profile);
-    set({ user: cred.user, profile });
+    const currentUser = auth.currentUser;
+    if (currentUser && !currentUser.isAnonymous) {
+      try {
+        const profile = await api('/users/me');
+        set({ user: currentUser, profile });
+        return;
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
+    }
+
+    const user = currentUser?.isAnonymous
+      ? (await linkWithCredential(currentUser, EmailAuthProvider.credential(email, password))).user
+      : (await createUserWithEmailAndPassword(auth, email, password)).user;
+    const profile = await api('/users/me', {
+      method: 'POST',
+      body: { name, email, phone, role },
+    });
+    set({ user, profile });
   },
-  login: (email, password) => signInWithEmailAndPassword(auth, email, password),
+  login: async (email, password) => {
+    const credential = await signInWithEmailAndPassword(auth, email, password);
+    const profile = await api('/users/me');
+    set({ user: credential.user, profile });
+    return credential;
+  },
   reset: (email) => sendPasswordResetEmail(auth, email),
   logout: async () => { await signOut(auth); set({ bookings: [], profile: null }); },
 
   // ---- services ----
   loadServices: async () => {
-    try {
-      const list = rows(await getDocs(collection(db, 'services')));
-      if (list.length) set({ services: list });
-    } catch { /* fall back to defaults */ }
+    const services = await api('/services');
+    set({ services });
   },
 
   // ---- bookings (works for guests via anonymous auth) ----
-  createBooking: async (f) => {
+  createBooking: async (fields) => {
     if (!auth.currentUser) await signInAnonymously(auth);
-    const uid = auth.currentUser.uid;
-    const ref = doc(collection(db, 'bookings'));
-    const batch = writeBatch(db);
-    batch.set(ref, {
-      uid, guest: auth.currentUser.isAnonymous, customerName: f.name,
-      serviceId: f.service.id, serviceName: f.service.name, startingPrice: f.service.price,
-      area: f.area, date: f.date, slot: f.slot, problem: f.problem,
-      status: 'Pending', providerId: null, providerName: null, createdAt: serverTimestamp(),
+    const { name, phone, area, address, date, slot, problem, service } = fields;
+    const result = await api('/bookings', {
+      method: 'POST',
+      body: {
+        name, phone, area, address, date, slot, problem, serviceId: service?.id,
+      },
     });
-    // phone + full address live in a private sub-document, revealed to a provider only after accepting
-    batch.set(doc(ref, 'private', 'contact'), { uid, phone: f.phone, address: f.address });
-    await batch.commit();
-    return ref.id;
+    return result.id;
   },
   loadMyBookings: async () => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return set({ bookings: [] });
-    const snap = await getDocs(query(collection(db, 'bookings'), where('uid', '==', uid)));
-    set({ bookings: rows(snap).sort(byNewest) });
+    if (!auth.currentUser) return set({ bookings: [] });
+    const bookings = await api('/bookings/mine');
+    set({ bookings: bookings.sort(byNewest) });
   },
   cancelBooking: async (id) => {
-    await updateDoc(doc(db, 'bookings', id), { status: 'Cancelled' });
+    await api(`/bookings/${encodeURIComponent(id)}/cancel`, { method: 'PATCH' });
     await get().loadMyBookings();
   },
   reviewBooking: async (id, rating, review) => {
-    await updateDoc(doc(db, 'bookings', id), { rating, review });
+    await api(`/bookings/${encodeURIComponent(id)}/review`, {
+      method: 'PATCH',
+      body: { rating, review },
+    });
     await get().loadMyBookings();
   },
 
   // ---- provider ----
   loadJobs: async () => {
-    const uid = auth.currentUser.uid;
-    const [o, m] = await Promise.all([
-      getDocs(query(collection(db, 'bookings'), where('status', '==', 'Pending'))),
-      getDocs(query(collection(db, 'bookings'), where('providerId', '==', uid))),
-    ]);
-    set({ jobs: { open: rows(o).sort(byNewest), mine: rows(m).sort(byNewest) } });
+    const jobs = await api('/provider/jobs');
+    set({ jobs });
   },
   acceptJob: async (id) => {
-    const { profile } = get();
-    await updateDoc(doc(db, 'bookings', id), { status: 'Confirmed', providerId: auth.currentUser.uid, providerName: profile.name });
+    await api(`/provider/jobs/${encodeURIComponent(id)}/accept`, { method: 'PATCH' });
     await get().loadJobs();
   },
-  completeJob: async (id) => { await updateDoc(doc(db, 'bookings', id), { status: 'Completed' }); await get().loadJobs(); },
+  completeJob: async (id) => {
+    await api(`/provider/jobs/${encodeURIComponent(id)}/complete`, { method: 'PATCH' });
+    await get().loadJobs();
+  },
   releaseJob: async (id) => {
-    await updateDoc(doc(db, 'bookings', id), { status: 'Pending', providerId: null, providerName: null });
+    await api(`/provider/jobs/${encodeURIComponent(id)}/release`, { method: 'PATCH' });
     await get().loadJobs();
   },
-  getContact: async (id) => (await getDoc(doc(db, 'bookings', id, 'private', 'contact'))).data(),
+  getContact: (id) => api(`/bookings/${encodeURIComponent(id)}/contact`),
 
   // ---- admin ----
   loadAdmin: async () => {
-    const [u, b] = await Promise.all([getDocs(collection(db, 'users')), getDocs(collection(db, 'bookings'))]);
-    set({ admin: { users: rows(u), bookings: rows(b).sort(byNewest) } });
+    const admin = await api('/admin/dashboard');
+    set({ admin });
   },
-  setApproved: async (uid, approved) => { await updateDoc(doc(db, 'users', uid), { approved }); await get().loadAdmin(); },
-  addService: async (s) => { await addDoc(collection(db, 'services'), s); await get().loadServices(); },
+  setApproved: async (uid, approved) => {
+    await api(`/admin/users/${encodeURIComponent(uid)}/approval`, {
+      method: 'PATCH',
+      body: { approved },
+    });
+    await get().loadAdmin();
+  },
+  addService: async (service) => {
+    await api('/admin/services', { method: 'POST', body: service });
+    await get().loadServices();
+  },
   seedServices: async () => {
-    await Promise.all(DEFAULT_SERVICES.map(({ id, ...s }) => setDoc(doc(db, 'services', id), s)));
+    await api('/admin/services/seed', { method: 'POST' });
     await get().loadServices();
   },
 }));

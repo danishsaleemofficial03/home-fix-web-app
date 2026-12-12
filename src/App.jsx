@@ -33,14 +33,14 @@ function Guard({ role, children }) {
   const { ready, user, profile } = useStore();
   if (!ready) return <div className="wrap pad">Loading…</div>;
   if (!user || user.isAnonymous) return <Navigate to="/auth" replace />;
-  if (!profile) return <div className="wrap pad">Loading…</div>;
+  if (!profile) return <div className="wrap pad"><h1>Account profile unavailable</h1><p>Refresh the page or <Link to="/auth">sign in again</Link>.</p></div>;
   if (profile.role !== role) return <Navigate to="/" replace />;
   return children;
 }
 
 export default function App() {
   const { init, toast } = useStore();
-  useEffect(() => { init(); }, [init]);
+  useEffect(() => init(), [init]);
   return (
     <BrowserRouter>
       <Nav />

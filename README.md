@@ -17,6 +17,12 @@ Use Node.js 22 or newer.
 
 The API listens on port 3001. Vite proxies `/api` to it during development. Never put service-account credentials in a `VITE_*` variable or commit them.
 
+## Backend structure
+- `server/controllers/` contains request handlers for users, services, bookings, providers, and admins.
+- `server/models/` contains Firestore data access and serialization.
+- `server/middleware/` contains async error forwarding and Firebase token/role checks.
+- `server/index.js` configures Express middleware and maps API routes to controllers.
+
 ## One-time Firebase setup (console.firebase.google.com → homefix-e6cb1)
 1. **Authentication → Sign-in method**: enable **Email/Password** and **Anonymous** (Anonymous powers guest booking). Ensure account creation is not restricted to administrators; otherwise guest booking can fail with `auth/admin-restricted-operation`.
 2. **Firestore Database**: create it and publish the rules in `firestore.rules`.
